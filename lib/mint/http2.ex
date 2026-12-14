@@ -1851,9 +1851,9 @@ defmodule Mint.HTTP2 do
         end
 
       {:initial_window_size, value} ->
-        unless is_integer(value) and value <= @max_window_size do
+        unless is_integer(value) and value >= 0 and value <= @max_window_size do
           raise ArgumentError,
-                ":initial_window_size must be an integer < #{@max_window_size}, " <>
+                ":initial_window_size must be an integer between 0 and #{@max_window_size}, " <>
                   "got: #{inspect(value)}"
         end
 
