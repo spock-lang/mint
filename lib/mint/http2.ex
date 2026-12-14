@@ -1822,10 +1822,52 @@ defmodule Mint.HTTP2 do
 
   defp send_settings(conn, settings) do
     validate_client_settings!(settings)
+    check_client_initial_window_size!(conn, settings)
     frame = settings(stream_id: 0, params: settings)
     conn = send!(conn, Frame.encode(frame))
     conn = update_in(conn.client_settings_queue, &:queue.in(settings, &1))
     conn
+  end
+
+  defp pending_initial_window_size_diff(conn) do
+    effective_iws =
+      conn.client_settings_queue
+      |> :queue.to_list()
+      |> Enum.reduce(conn.client_settings.initial_window_size, fn params, iws ->
+        Enum.reduce(params, iws, fn
+          {:initial_window_size, new_iws}, _acc -> new_iws
+          _other, acc -> acc
+        end)
+      end)
+
+    effective_iws - conn.client_settings.initial_window_size
+  end
+
+  defp check_client_initial_window_size!(conn, settings) do
+    acked_iws = conn.client_settings.initial_window_size
+
+    Enum.reduce(settings, acked_iws + pending_initial_window_size_diff(conn), fn
+      {:initial_window_size, new_iws}, prev_iws ->
+        total_diff = new_iws - acked_iws
+
+        if new_iws > prev_iws do
+          Enum.each(conn.streams, fn {_stream_id, stream} ->
+            if stream.state in [:open, :half_closed_local, :reserved_remote] and
+                 (stream.receive_window_size + total_diff > @max_window_size or
+                    stream.receive_window_remaining + total_diff > @max_window_size) do
+              debug_data =
+                "INITIAL_WINDOW_SIZE setting of #{new_iws} would cause a stream flow-control window to exceed #{@max_window_size}"
+
+              throw({:mint, conn, wrap_error({:flow_control_error, debug_data})})
+            end
+          end)
+        end
+
+        new_iws
+
+      _other, prev_iws ->
+        prev_iws
+    end)
   end
 
   defp validate_client_settings!(settings) do
