@@ -1040,10 +1040,11 @@ defmodule Mint.HTTP2 do
   def set_window_size(%__MODULE__{} = conn, {:request, request_ref}, new_size) do
     case Map.fetch(conn.ref_to_stream_id, request_ref) do
       {:ok, stream_id} ->
-        current = conn.streams[stream_id].receive_window_size
+        effective_current =
+          conn.streams[stream_id].receive_window_size + pending_initial_window_size_diff(conn)
 
-        do_set_window_size(conn, stream_id, current, new_size, fn conn, size, increment ->
-          conn = put_in(conn.streams[stream_id].receive_window_size, size)
+        do_set_window_size(conn, stream_id, effective_current, new_size, fn conn, _size, increment ->
+          conn = update_in(conn.streams[stream_id].receive_window_size, &(&1 + increment))
           update_in(conn.streams[stream_id].receive_window_remaining, &(&1 + increment))
         end)
 
@@ -1826,6 +1827,20 @@ defmodule Mint.HTTP2 do
     conn = send!(conn, Frame.encode(frame))
     conn = update_in(conn.client_settings_queue, &:queue.in(settings, &1))
     conn
+  end
+
+  defp pending_initial_window_size_diff(conn) do
+    effective_iws =
+      conn.client_settings_queue
+      |> :queue.to_list()
+      |> Enum.reduce(conn.client_settings.initial_window_size, fn params, iws ->
+        Enum.reduce(params, iws, fn
+          {:initial_window_size, new_iws}, _acc -> new_iws
+          _other, acc -> acc
+        end)
+      end)
+
+    effective_iws - conn.client_settings.initial_window_size
   end
 
   defp validate_client_settings!(settings) do
